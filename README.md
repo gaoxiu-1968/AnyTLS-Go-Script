@@ -50,9 +50,26 @@ chmod +x anytls_manager.sh
     ./anytls_manager.sh help
     ```
 
-    或者直接运行 `./anytls_manager.sh`
+    或者直接运行 `./anytls_manager.sh`，输出示例：
 
-    ![media/help.png](media/help.png)
+    ```text
+    AnyTLS-Go 服务端管理脚本
+    用法: ./anytls_manager.sh [命令]
+
+    可用命令:
+      install      安装或重新配置 AnyTLS-Go 服务 (需要sudo)
+      update       更新 AnyTLS-Go 服务端程序并保留现有配置 (需要sudo)
+      uninstall    卸载 AnyTLS-Go 服务 (需要sudo)
+      start        启动 AnyTLS-Go 服务 (需要sudo)
+      stop         停止 AnyTLS-Go 服务 (需要sudo)
+      restart      重启 AnyTLS-Go 服务 (需要sudo)
+      status       查看服务当前状态
+      log          实时查看服务日志 (例如: ./anytls_manager.sh log -n 100)
+      config       查看当前 mihomo 客户端配置
+      help         显示此帮助菜单
+
+    示例: sudo ./anytls_manager.sh install
+    ```
 
 
   * **安装或重新配置 AnyTLS-Go 服务**:
