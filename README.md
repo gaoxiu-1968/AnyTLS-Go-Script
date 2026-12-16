@@ -2,14 +2,13 @@
 
 ## 主要功能
 
-* **一键安装/更新**：快速部署最新指定版本 (v0.0.8) 的 `anytls-go` 服务端。
-* **自动化依赖处理**：自动检测并安装 `wget`, `unzip`, `curl`, `qrencode` 等必要工具。
+* **一键安装/更新**：自动从 [anytls/anytls-go](https://github.com/anytls/anytls-go) 检测并部署最新版本的 `anytls-go` 服务端（也支持通过环境变量 `ANYTLS_VERSION` 指定版本）。
+* **自动化依赖处理**：自动检测并安装 `wget`, `unzip`, `curl` 等必要工具。
 * **Systemd 服务管理**：
     * 开机自启
     * 通过 `systemctl` 控制服务的启动、停止、重启
     * 方便地查看服务状态和日志
-* **交互式配置**：引导用户设置监听端口和连接密码。
-* **二维码生成**：自动为 NekoBox 和 Shadowrocket 生成配置二维码，方便移动端导入。
+* **交互式配置**：引导用户设置监听端口和连接密码（密码留空回车可自动生成 24 位随机强密码）。
 * **轻松卸载**：提供完整的卸载选项，移除程序和服务文件。
 * **架构自动识别**：支持 `amd64 (x86_64)` 和 `arm64 (aarch64)` 架构的 Linux VPS。
 
@@ -27,7 +26,7 @@
 
 ```bash
 wget -O anytls_manager.sh https://raw.githubusercontent.com/gaoxiu-1968/AnyTLS-Go-Script/refs/heads/main/anytls_manager.sh
-````
+```
 
 或者
 
@@ -56,13 +55,21 @@ chmod +x anytls_manager.sh
     ![media/help.png](media/help.png)
 
 
-  * **安装或更新 AnyTLS-Go 服务**:
+  * **安装或重新配置 AnyTLS-Go 服务**:
 
     ```bash
     sudo ./anytls_manager.sh install
     ```
 
-    脚本会引导你完成端口和密码的设置。
+    脚本会引导你完成端口和密码的设置，安装完成后自动输出 mihomo 配置与端口放行提示。
+
+  * **更新 AnyTLS-Go 服务端（保留现有配置）**:
+
+    ```bash
+    sudo ./anytls_manager.sh update
+    ```
+
+    自动检测最新版本并替换服务端程序，无需重新输入端口和密码。
 
   * **卸载 AnyTLS-Go 服务**:
 
@@ -102,15 +109,13 @@ chmod +x anytls_manager.sh
 
     你还可以附加 `journalctl` 的参数，例如查看最新的100行日志：`./anytls_manager.sh log -n 100`
 
-  * **重新生成二维码**:
+  * **查看客户端配置**:
 
     ```bash
-    ./anytls_manager.sh qr
+    ./anytls_manager.sh config
     ```
 
-    此命令会要求你输入之前设置的密码。
-    
-    ![media/qr.png](media/qr.png)
+    从当前服务配置读取端口和密码，输出可直接复制的 mihomo YAML 节点配置。
 
 ## 支持的客户端
 
@@ -118,15 +123,13 @@ chmod +x anytls_manager.sh
 
 * **Shadowrocket** (iOS):
     * 版本 `2.2.65` 及更高版本。
-    * 本脚本可为其生成二维码。
 * **NekoBox For Android** (Android):
     * 版本 `1.3.8` 及更高版本。
-    * 本脚本可为其生成二维码。
 * **sing-box** (多平台):
     * 内核及基于 sing-box 的客户端通常支持 AnyTLS。可手动配置。
     * GitHub: [SagerNet/sing-box](https://github.com/SagerNet/sing-box)
 * **mihomo (Clash Meta 内核)** (多平台):
-    * 内核及基于 mihomo (Clash Meta) 的客户端通常支持 AnyTLS。可手动配置。
+    * 内核及基于 mihomo (Clash Meta) 的客户端通常支持 AnyTLS。安装完成后脚本会自动输出可直接复制的 mihomo YAML 节点配置。
     * GitHub: [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)
 * 其他基于上述内核并实现了 AnyTLS 协议的客户端。
 

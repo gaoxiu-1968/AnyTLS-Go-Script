@@ -1,11 +1,12 @@
 #!/bin/bash
 
 # AnyTLS-Go 服务端一键管理脚本
-# 版本: v0.0.13 (基于 anytls/anytls-go)
+# 基于 anytls/anytls-go (自动检测最新版本)
 
 # --- 全局配置参数 ---
-ANYTLS_VERSION="v0.0.13"
-BASE_URL="https://github.com/anytls/anytls-go/releases/download"
+GITHUB_REPO="anytls/anytls-go"
+ANYTLS_VERSION="${ANYTLS_VERSION:-}" # 留空则自动从 GitHub 检测最新版本，也可通过环境变量手动指定
+BASE_URL="https://github.com/${GITHUB_REPO}/releases/download"
 INSTALL_DIR_TEMP="/tmp/anytls_install_$$" # 使用 $$ 增加随机性
 BIN_DIR="/usr/local/bin"
 SERVER_BINARY_NAME="anytls-server"
@@ -47,21 +48,36 @@ install_packages() {
   return 0
 }
 
-# URL 编码函数
-urlencode() {
-    local string="${1}"
-    local strlen=${#string}
-    local encoded=""
-    local pos c o
-    for (( pos=0 ; pos<strlen ; pos++ )); do
-       c=${string:$pos:1}
-       case "$c" in
-          [-_.~a-zA-Z0-9] ) o="${c}" ;;
-          * )               printf -v o '%%%02x' "'$c"
-       esac
-       encoded+="${o}"
-    done
-    echo "${encoded}"
+# 从 GitHub 获取最新版本标签
+get_latest_version() {
+  echo "正在从 GitHub (${GITHUB_REPO}) 检测最新版本..." >&2
+  local latest_tag=""
+
+  # 方式 1: 通过 GitHub API 获取最新 Release
+  latest_tag=$(curl -fsSL --max-time 10 "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" 2>/dev/null \
+    | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' \
+    | head -n 1 \
+    | cut -d'"' -f4)
+
+  # 方式 2: 兜底通过 releases/latest 重定向头获取（避免 API 速率限制）
+  if [ -z "$latest_tag" ]; then
+    local redirect_url
+    redirect_url=$(curl -fsSI --max-time 10 "https://github.com/${GITHUB_REPO}/releases/latest" 2>/dev/null \
+      | grep -i '^location:' \
+      | head -n 1 \
+      | tr -d '\r' \
+      | awk '{print $2}')
+    if [[ "$redirect_url" == *"/releases/tag/"* ]]; then
+      latest_tag="${redirect_url##*/releases/tag/}"
+    fi
+  fi
+
+  if [[ "$latest_tag" =~ ^v?[0-9]+\.[0-9]+(\.[0-9]+)?([-._a-zA-Z0-9]+)?$ ]]; then
+    echo "$latest_tag"
+    return 0
+  fi
+
+  return 1
 }
 
 # 获取公网 IP 地址
@@ -120,6 +136,18 @@ cleanup_temp() {
 }
 trap cleanup_temp EXIT SIGINT SIGTERM # Ensure cleanup on exit
 
+# 生成 24 位随机强密码 (仅包含字母和数字)
+generate_random_password() {
+  local pwd=""
+  if [ -r /dev/urandom ]; then
+    pwd=$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24)
+  fi
+  if [ ${#pwd} -lt 24 ] && check_command openssl; then
+    pwd=$(openssl rand -base64 32 | tr -dc 'A-Za-z0-9' | head -c 24)
+  fi
+  echo "$pwd"
+}
+
 # 检查root权限
 require_root() {
     if [ "$(id -u)" -ne 0 ]; then
@@ -130,35 +158,27 @@ require_root() {
 
 # --- 服务管理与安装卸载函数 ---
 
-do_install() {
-    require_root "install"
-    echo "开始安装/更新 AnyTLS-Go 服务 (目标版本: ${ANYTLS_VERSION})..."
-    echo "=================================================="
-
-    read -r -p "请输入 AnyTLS 服务端监听端口 (默认 8443): " ANYTLS_PORT
-    ANYTLS_PORT=${ANYTLS_PORT:-8443}
-    if ! [[ "$ANYTLS_PORT" =~ ^[0-9]+$ ]] || [ "$ANYTLS_PORT" -lt 1 ] || [ "$ANYTLS_PORT" -gt 65535 ]; then
-        echo "错误：端口号 \"$ANYTLS_PORT\" 无效。"
-        exit 1
-    fi
-
-    local ANYTLS_PASSWORD ANYTLS_PASSWORD_CONFIRM
-    while true; do
-      read -r -s -p "请输入 AnyTLS 服务端密码 (必须填写): " ANYTLS_PASSWORD
-      echo
-      if [ -z "$ANYTLS_PASSWORD" ]; then echo "错误：密码不能为空，请重新输入。"; continue; fi
-      read -r -s -p "请再次输入密码以确认: " ANYTLS_PASSWORD_CONFIRM
-      echo
-      if [ "$ANYTLS_PASSWORD" == "$ANYTLS_PASSWORD_CONFIRM" ]; then break; else echo "两次输入的密码不一致，请重新输入。"; fi
-    done
-
+ensure_install_deps() {
     local deps_to_install=()
     if ! check_command wget; then deps_to_install+=("wget"); fi
     if ! check_command unzip; then deps_to_install+=("unzip"); fi
     if ! check_command curl; then deps_to_install+=("curl"); fi
-    if ! check_command qrencode; then deps_to_install+=("qrencode"); fi
-    if ! install_packages "${deps_to_install[@]}"; then echo "依赖安装失败，无法继续。"; exit 1; fi
+    if ! install_packages "${deps_to_install[@]}"; then
+        echo "依赖安装失败，无法继续。"
+        exit 1
+    fi
+}
 
+resolve_target_version() {
+    if [ -z "${ANYTLS_VERSION}" ]; then
+        if ! ANYTLS_VERSION=$(get_latest_version); then
+            echo "错误：无法从 GitHub (${GITHUB_REPO}) 获取最新版本，请检查网络连接，或通过环境变量 ANYTLS_VERSION 手动指定版本。"
+            exit 1
+        fi
+    fi
+}
+
+download_and_install_binary() {
     local ARCH_RAW ANYTLS_ARCH
     ARCH_RAW=$(uname -m)
     case $ARCH_RAW in
@@ -195,6 +215,42 @@ do_install() {
       echo "错误: 移动 ${SERVER_BINARY_NAME} 失败。"; exit 1
     fi
     chmod +x "${SERVER_BINARY_PATH}"
+}
+
+do_install() {
+    require_root "install"
+    ensure_install_deps
+    resolve_target_version
+
+    echo "开始安装/重新配置 AnyTLS-Go 服务 (目标版本: ${ANYTLS_VERSION})..."
+    echo "=================================================="
+
+    read -r -p "请输入 AnyTLS 服务端监听端口 (默认 8443): " ANYTLS_PORT
+    ANYTLS_PORT=${ANYTLS_PORT:-8443}
+    if ! [[ "$ANYTLS_PORT" =~ ^[0-9]+$ ]] || [ "$ANYTLS_PORT" -lt 1 ] || [ "$ANYTLS_PORT" -gt 65535 ]; then
+        echo "错误：端口号 \"$ANYTLS_PORT\" 无效。"
+        exit 1
+    fi
+
+    local ANYTLS_PASSWORD ANYTLS_PASSWORD_CONFIRM
+    while true; do
+      read -r -s -p "请输入 AnyTLS 服务端密码 (直接回车自动生成随机强密码): " ANYTLS_PASSWORD
+      echo
+      if [ -z "$ANYTLS_PASSWORD" ]; then
+        ANYTLS_PASSWORD=$(generate_random_password)
+        if [ -z "$ANYTLS_PASSWORD" ]; then
+          echo "错误：自动生成随机密码失败，请手动输入密码。"
+          continue
+        fi
+        echo "已自动生成 24 位随机强密码。"
+        break
+      fi
+      read -r -s -p "请再次输入密码以确认: " ANYTLS_PASSWORD_CONFIRM
+      echo
+      if [ "$ANYTLS_PASSWORD" == "$ANYTLS_PASSWORD_CONFIRM" ]; then break; else echo "两次输入的密码不一致，请重新输入。"; fi
+    done
+
+    download_and_install_binary
 
     echo "正在创建/更新 systemd 服务文件: ${SERVICE_FILE} ..."
     cat > "$SERVICE_FILE" << EOF
@@ -222,19 +278,63 @@ EOF
     systemctl daemon-reload
     if ! systemctl enable "${SERVICE_FILE_BASENAME}"; then echo "错误：设置开机自启失败。"; exit 1; fi
     if ! systemctl restart "${SERVICE_FILE_BASENAME}"; then # Use restart to ensure it starts fresh
-        echo "错误：启动/重启 AnyTLS 服务失败。请检查日志。"; status_service; log_service -n 20; exit 1;
+        echo "错误：启动/重启 AnyTLS 服务失败。请检查日志。"; status_service; journalctl -u "${SERVICE_FILE_BASENAME}" -n 20 --no-pager; exit 1;
     fi
-    
+
     sleep 2
     if systemctl is-active --quiet "${SERVICE_FILE_BASENAME}"; then
         echo ""
-        echo "🎉 AnyTLS 服务已成功安装/更新并启动！🎉"
+        echo "🎉 AnyTLS 服务已成功安装并启动！🎉"
         local SERVER_IP
         SERVER_IP=$(get_public_ip)
-        generate_and_display_qr_codes "${SERVER_IP}" "${ANYTLS_PORT}" "${ANYTLS_PASSWORD}" "install"
+        display_connection_info "${SERVER_IP}" "${ANYTLS_PORT}" "${ANYTLS_PASSWORD}"
+        display_firewall_hint "${ANYTLS_PORT}"
         display_manage_commands
     else
-        echo "错误: AnyTLS 服务未能成功启动。"; status_service; log_service -n 20;
+        echo "错误: AnyTLS 服务未能成功启动。"; status_service; journalctl -u "${SERVICE_FILE_BASENAME}" -n 20 --no-pager; exit 1;
+    fi
+}
+
+do_update() {
+    require_root "update"
+
+    if [ ! -f "${SERVER_BINARY_PATH}" ] || [ ! -f "${SERVICE_FILE}" ]; then
+        echo "错误：尚未检测到已安装的 AnyTLS-Go 服务，请先运行 'sudo $0 install'。"
+        exit 1
+    fi
+
+    ensure_install_deps
+
+    local CURRENT_VERSION
+    CURRENT_VERSION=$(grep -oE 'Version [^)]+' "${SERVICE_FILE}" 2>/dev/null | head -n 1 | awk '{print $2}')
+
+    resolve_target_version
+
+    if [ -n "${CURRENT_VERSION}" ] && [ "${CURRENT_VERSION}" == "${ANYTLS_VERSION}" ]; then
+        echo "当前已安装版本 (${CURRENT_VERSION}) 已是目标版本，无需更新。"
+        return 0
+    fi
+
+    echo "开始更新 AnyTLS-Go 服务端 (${CURRENT_VERSION:-未知版本} -> ${ANYTLS_VERSION})，保留现有配置..."
+    echo "=================================================="
+
+    download_and_install_binary
+
+    if grep -q '^Description=' "${SERVICE_FILE}"; then
+        sed -i "s|^Description=.*|Description=AnyTLS Server Service (Version ${ANYTLS_VERSION})|" "${SERVICE_FILE}"
+    fi
+
+    echo "正在重载 systemd 配置并重启 AnyTLS 服务..."
+    systemctl daemon-reload
+    if ! systemctl restart "${SERVICE_FILE_BASENAME}"; then
+        echo "错误：重启 AnyTLS 服务失败。请检查日志。"; status_service; journalctl -u "${SERVICE_FILE_BASENAME}" -n 20 --no-pager; exit 1;
+    fi
+
+    sleep 2
+    if systemctl is-active --quiet "${SERVICE_FILE_BASENAME}"; then
+        echo "🎉 AnyTLS 服务端已成功更新至 ${ANYTLS_VERSION} 并重新启动！🎉"
+    else
+        echo "错误: AnyTLS 服务未能成功启动。"; status_service; journalctl -u "${SERVICE_FILE_BASENAME}" -n 20 --no-pager; exit 1;
     fi
 }
 
@@ -269,105 +369,107 @@ restart_service() { require_root "restart"; echo "正在重启 AnyTLS 服务..."
 status_service() { echo "AnyTLS 服务状态:"; systemctl status "${SERVICE_FILE_BASENAME}" --no-pager; }
 log_service() { echo "显示 AnyTLS 服务日志 (按 Ctrl+C 退出):"; journalctl -u "${SERVICE_FILE_BASENAME}" -f "$@"; }
 
-generate_and_display_qr_codes() {
+display_connection_info() {
     local server_ip="$1"
     local server_port="$2"
     local server_password="$3"
-    local source_action="$4" # "install" or "qr"
 
-    if [ -z "$server_ip" ] || [ "$server_ip" == "YOUR_SERVER_IP" ]; then # YOUR_SERVER_IP is a placeholder
+    if [ -z "$server_ip" ]; then
         echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
-        echo "!! 警告: 未能自动获取到服务器的公网 IP 地址。            !!"
-        if [ "$source_action" == "install" ]; then
-            echo "!! 二维码和分享链接中的IP将为空。请手动填写。              !!"
-        else # qr action
-            echo "!! 请手动获取公网IP并在客户端配置。                      !!"
-        fi
+        echo "!! 警告: 未能自动获取到服务器的公网 IP 地址，请手动替换。  !!"
         echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
-        if [ "$source_action" == "qr" ] && [ "$server_ip" == "YOUR_SERVER_IP" ]; then return 1; fi # Abort QR if IP is placeholder from qr action
-        server_ip="YOUR_SERVER_IP" # Use placeholder for URI if install
+        server_ip="YOUR_SERVER_IP"
     fi
-    
-    echo "-----------------------------------------------"
-    echo "【客户端配置信息】"
-    echo "  服务器地址  : ${server_ip}"
-    echo "  服务器端口  : ${server_port}"
-    echo "  密码        : ${server_password}"
-    echo "  协议        : AnyTLS"
-    echo "  注意        : anytls-go 使用自签名证书, 客户端需启用 '允许不安全' 或 '跳过证书验证'。"
-    echo "-----------------------------------------------"
 
-    if ! check_command qrencode; then
-        echo "警告: 未找到 qrencode 命令，无法生成二维码。"
-        echo "请尝试运行 'sudo $0 install' (会自动安装qrencode) 或手动安装 (如: sudo apt install qrencode)。"
-        return 1
-    fi
-    
-    local ENCODED_PASSWORD REMARKS NEKOBOX_URI SHADOWROCKET_URI
-    ENCODED_PASSWORD=$(urlencode "${server_password}")
-    REMARKS=$(urlencode "AnyTLS-${server_port}")
+    local yaml_password="${server_password//\\/\\\\}"
+    yaml_password="${yaml_password//\"/\\\"}"
 
-    NEKOBOX_URI="anytls://${ENCODED_PASSWORD}@${server_ip}:${server_port}?allowInsecure=true#${REMARKS}"
-    echo ""
-    echo "【NekoBox 配置链接】:"
-    echo "${NEKOBOX_URI}"
-    echo "【NekoBox 二维码】 (请确保终端支持UTF-8且有足够空间显示):"
-    qrencode -t ANSIUTF8 -m 1 "${NEKOBOX_URI}"
     echo "-----------------------------------------------"
-
-    SHADOWROCKET_URI="anytls://${ENCODED_PASSWORD}@${server_ip}:${server_port}#${REMARKS}"
-    echo ""
-    echo "【Shadowrocket 配置链接】:"
-    echo "${SHADOWROCKET_URI}"
-    echo "【Shadowrocket 二维码】 (请确保终端支持UTF-8且有足够空间显示):"
-    qrencode -t ANSIUTF8 -m 1 "${SHADOWROCKET_URI}"
-    echo "提醒: Shadowrocket用户扫描后，请在节点的TLS设置中手动开启“允许不安全”。"
+    echo "【mihomo (Clash Meta) 客户端配置】"
+    echo "proxies:"
+    echo "  - name: \"AnyTLS-${server_port}\""
+    echo "    type: anytls"
+    echo "    server: ${server_ip}"
+    echo "    port: ${server_port}"
+    echo "    password: \"${yaml_password}\""
+    echo "    client-fingerprint: chrome"
+    echo "    udp: true"
+    echo "    skip-cert-verify: true"
     echo "-----------------------------------------------"
-    return 0
 }
 
-show_qr_codes_interactive() {
-    echo "重新生成配置二维码..."
+display_firewall_hint() {
+    local server_port="$1"
+    echo "【端口放行提醒】"
+    echo "  1. 请在云服务商控制台（安全组/防火墙）放行入站端口: TCP ${server_port}"
+    if check_command ufw && ufw status 2>/dev/null | grep -qi "Status: active"; then
+        echo "  2. 检测到本机已启用 ufw 防火墙，请执行:"
+        echo "     sudo ufw allow ${server_port}/tcp"
+    elif check_command firewall-cmd && systemctl is-active --quiet firewalld 2>/dev/null; then
+        echo "  2. 检测到本机已启用 firewalld 防火墙，请执行:"
+        echo "     sudo firewall-cmd --permanent --add-port=${server_port}/tcp && sudo firewall-cmd --reload"
+    else
+        echo "  2. 如本机启用了 ufw / firewalld / iptables，请同步放行 TCP ${server_port} 端口。"
+    fi
+    echo "-----------------------------------------------"
+}
+
+show_config() {
     if [ ! -f "${SERVICE_FILE}" ]; then
-        echo "错误: AnyTLS 服务似乎尚未安装 (未找到 ${SERVICE_FILE})。"
+        echo "错误：AnyTLS 服务似乎尚未安装 (未找到 ${SERVICE_FILE})。"
         echo "请先运行 'sudo $0 install'。"
         exit 1
     fi
 
-    local deps_to_install_qr=()
-    if ! check_command qrencode; then deps_to_install_qr+=("qrencode"); fi
-    if ! check_command curl; then deps_to_install_qr+=("curl"); fi # For get_public_ip
-    if ! install_packages "${deps_to_install_qr[@]}"; then echo "依赖安装失败，无法继续。"; exit 1; fi
-
-    local SAVED_PORT password_for_qr server_ip_for_qr
-    SAVED_PORT=$(grep -Po 'ExecStart=.*-l 0\.0\.0\.0:\K[0-9]+' "${SERVICE_FILE}" 2>/dev/null)
-    if [ -z "$SAVED_PORT" ]; then
-        echo "警告: 无法从服务文件中自动读取端口号。"
-        read -r -p "请输入 AnyTLS 服务端当前配置的端口: " SAVED_PORT
-        if ! [[ "$SAVED_PORT" =~ ^[0-9]+$ ]]; then echo "端口号无效。"; exit 1; fi
-    else
-        echo "从服务配置中读取到端口: ${SAVED_PORT}"
+    if [ ! -r "${SERVICE_FILE}" ]; then
+        echo "错误：无权限读取 ${SERVICE_FILE}，请使用 'sudo $0 config' 再次尝试。"
+        exit 1
     fi
-    
-    read -r -s -p "请输入您为 AnyTLS 服务设置的密码: " password_for_qr; echo
-    if [ -z "$password_for_qr" ]; then echo "密码不能为空。"; exit 1; fi
 
-    server_ip_for_qr=$(get_public_ip)
-    # generate_and_display_qr_codes will handle empty IP with a placeholder
-    
-    generate_and_display_qr_codes "${server_ip_for_qr}" "${SAVED_PORT}" "${password_for_qr}" "qr"
+    local exec_line saved_port saved_password server_ip
+    exec_line=$(grep -m 1 '^ExecStart=' "${SERVICE_FILE}")
+
+    saved_port=$(echo "${exec_line}" | sed -nE 's/.*-l[[:space:]]+[^[:space:]]+:([0-9]+).*/\1/p')
+    if [ -z "${saved_port}" ]; then
+        echo "警告：无法从服务文件中自动读取端口号。"
+        read -r -p "请输入 AnyTLS 服务端当前配置的端口: " saved_port
+        if ! [[ "${saved_port}" =~ ^[0-9]+$ ]] || [ "${saved_port}" -lt 1 ] || [ "${saved_port}" -gt 65535 ]; then
+            echo "错误：端口号无效。"
+            exit 1
+        fi
+    fi
+
+    if [[ "${exec_line}" =~ -p[[:space:]]+\"(.*)\"$ ]]; then
+        saved_password="${BASH_REMATCH[1]}"
+    elif [[ "${exec_line}" =~ -p[[:space:]]+([^[:space:]]+) ]]; then
+        saved_password="${BASH_REMATCH[1]}"
+    fi
+
+    if [ -z "${saved_password}" ]; then
+        echo "警告：无法从服务文件中自动读取密码。"
+        read -r -s -p "请输入您为 AnyTLS 服务设置的密码: " saved_password
+        echo
+        if [ -z "${saved_password}" ]; then
+            echo "错误：密码不能为空。"
+            exit 1
+        fi
+    fi
+
+    server_ip=$(get_public_ip)
+    display_connection_info "${server_ip}" "${saved_port}" "${saved_password}"
 }
 
 display_manage_commands() {
     echo "【常用管理命令】"
-    echo "  安装/更新: sudo $0 install"
+    echo "  安装/重配 : sudo $0 install"
+    echo "  更新程序  : sudo $0 update"
     echo "  卸载服务  : sudo $0 uninstall"
     echo "  启动服务  : sudo $0 start"
     echo "  停止服务  : sudo $0 stop"
     echo "  重启服务  : sudo $0 restart"
     echo "  服务状态  : $0 status"
     echo "  查看日志  : $0 log (可加参数如 -n 50)"
-    echo "  显示二维码: $0 qr"
+    echo "  查看配置  : $0 config"
     echo "  查看帮助  : $0 help"
     echo "-----------------------------------------------"
 }
@@ -377,14 +479,15 @@ show_help_menu() {
     echo "用法: $0 [命令]"
     echo ""
     echo "可用命令:"
-    printf "  %-12s %s\n" "install" "安装或更新 AnyTLS-Go 服务 (需要sudo)"
+    printf "  %-12s %s\n" "install" "安装或重新配置 AnyTLS-Go 服务 (需要sudo)"
+    printf "  %-12s %s\n" "update" "更新 AnyTLS-Go 服务端程序并保留现有配置 (需要sudo)"
     printf "  %-12s %s\n" "uninstall" "卸载 AnyTLS-Go 服务 (需要sudo)"
     printf "  %-12s %s\n" "start" "启动 AnyTLS-Go 服务 (需要sudo)"
     printf "  %-12s %s\n" "stop" "停止 AnyTLS-Go 服务 (需要sudo)"
     printf "  %-12s %s\n" "restart" "重启 AnyTLS-Go 服务 (需要sudo)"
     printf "  %-12s %s\n" "status" "查看服务当前状态"
     printf "  %-12s %s\n" "log" "实时查看服务日志 (例如: $0 log -n 100)"
-    printf "  %-12s %s\n" "qr" "重新生成并显示配置二维码 (需要输入密码)"
+    printf "  %-12s %s\n" "config" "查看当前 mihomo 客户端配置"
     printf "  %-12s %s\n" "help" "显示此帮助菜单"
     echo ""
     echo "示例: sudo $0 install"
@@ -398,13 +501,14 @@ main() {
 
     case "$ACTION" in
         install) do_install ;;
+        update) do_update ;;
         uninstall) do_uninstall ;;
         start) start_service ;;
         stop) stop_service ;;
         restart) restart_service ;;
         status) status_service ;;
         log) log_service "$@" ;; # Pass remaining arguments to log_service
-        qr) show_qr_codes_interactive ;;
+        config) show_config ;;
         "" | "-h" | "--help" | "help") show_help_menu ;;
         *)
             echo "错误: 无效的命令 '$ACTION'" >&2
