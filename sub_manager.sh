@@ -10,6 +10,7 @@ SERVER_SCRIPT_PATH="${BIN_DIR}/proxy-sub-server.py"
 SUB_DIR="/etc/proxy-sub"
 ENV_FILE="${SUB_DIR}/sub.env"
 TEMPLATE_FILE="${SUB_DIR}/template.yaml"
+CUSTOM_RULES_FILE="${SUB_DIR}/custom_rules.yaml"
 FULL_CONFIG_FILE="${SUB_DIR}/mihomo.yaml"
 NODES_CONFIG_FILE="${SUB_DIR}/nodes.yaml"
 SERVICE_FILE_BASENAME="proxy-sub.service"
@@ -278,11 +279,13 @@ sync_subscription() {
   mkdir -p "${SUB_DIR}"
   chmod 700 "${SUB_DIR}"
 
-  local HY2_UP="" HY2_DOWN=""
+  local HY2_UP="50 Mbps" HY2_DOWN="200 Mbps"
   if [ -r "${ENV_FILE}" ]; then
     # shellcheck disable=SC1090
     source "${ENV_FILE}"
   fi
+  HY2_UP="${HY2_UP:-50 Mbps}"
+  HY2_DOWN="${HY2_DOWN:-200 Mbps}"
 
   local proxy_blocks=""
   local proxy_names=()
@@ -403,7 +406,7 @@ bind-address: "*"
 mode: rule
 log-level: info
 external-controller: :9090
-ipv6: true
+ipv6: false
 unified-delay: true
 tcp-concurrent: true
 find-process-mode: strict
@@ -418,7 +421,7 @@ geox-url:
 
 dns:
   enable: true
-  ipv6: true
+  ipv6: false
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   fake-ip-filter:
@@ -435,19 +438,12 @@ dns:
     - 223.5.5.5
     - 119.29.29.29
   nameserver:
-    - https://doh.pub/dns-query
-    - https://dns.alidns.com/dns-query
+    - system
+    - 223.5.5.5
+    - 119.29.29.29
   proxy-server-nameserver:
-    - https://doh.pub/dns-query
-    - https://dns.alidns.com/dns-query
-  fallback:
-    - "https://1.1.1.1/dns-query#🚀 节点选择"
-    - "https://8.8.8.8/dns-query#🚀 节点选择"
-  fallback-filter:
-    geoip: true
-    geoip-code: CN
-    ipcidr:
-      - 240.0.0.0/4
+    - 223.5.5.5
+    - 119.29.29.29
 
 EOF
 
@@ -501,9 +497,13 @@ EOF
     echo "      - \"🚀 节点选择\""
     echo "      - DIRECT"
 
+    echo ""
+    echo "rules:"
+    if [ -r "${CUSTOM_RULES_FILE}" ]; then
+      echo "  # 自定义优先规则 (${CUSTOM_RULES_FILE})"
+      grep -E '^[[:space:]]*-[[:space:]]+' "${CUSTOM_RULES_FILE}" | sed -E 's/^[[:space:]]*/  /'
+    fi
     cat << 'EOF'
-
-rules:
   # 局域网与私有地址直连
   - GEOSITE,private,DIRECT
   - GEOIP,private,DIRECT,no-resolve
@@ -521,8 +521,9 @@ rules:
   - GEOIP,telegram,🚀 节点选择,no-resolve
   - GEOSITE,geolocation-!cn,🚀 节点选择
 
-  # 国内流量直连 (GEOIP,CN 不加 no-resolve，避免 fake-ip 模式下未收录国内域名误走代理)
+  # 国内与内网解析流量直连 (不加 no-resolve，确保未收录国内/内网域名直连)
   - GEOSITE,cn,DIRECT
+  - GEOIP,private,DIRECT
   - GEOIP,CN,DIRECT
 
   # 兜底规则
@@ -817,8 +818,8 @@ FULL_CONFIG_FILE=${FULL_CONFIG_FILE}
 NODES_CONFIG_FILE=${NODES_CONFIG_FILE}
 TLS_CERT=${TLS_CERT}
 TLS_KEY=${TLS_KEY}
-HY2_UP=""
-HY2_DOWN=""
+HY2_UP="50 Mbps"
+HY2_DOWN="200 Mbps"
 EOF
   chmod 600 "${ENV_FILE}"
 

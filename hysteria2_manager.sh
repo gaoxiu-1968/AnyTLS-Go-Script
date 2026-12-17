@@ -265,6 +265,22 @@ check_acme_rate_limit() {
   return 0
 }
 
+# 优化系统内核网络参数 (开启 TCP BBR 并调大 UDP/TCP 缓冲区，显著提升 QUIC/Hysteria2 晚高峰速度)
+optimize_network_sysctl() {
+  local sysctl_file="/etc/sysctl.d/99-proxy-opt.conf"
+  cat > "${sysctl_file}" << 'EOF'
+# Proxy network performance tuning (BBR + 16MB UDP/TCP buffers)
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.core.rmem_default = 262144
+net.core.wmem_default = 262144
+EOF
+  sysctl --system >/dev/null 2>&1 || sysctl -p "${sysctl_file}" >/dev/null 2>&1 || true
+  echo "已优化系统网络参数 (TCP BBR + 16MB UDP/TCP 缓冲区)。"
+}
+
 # 清理临时文件
 cleanup_temp() {
   if [ -d "$INSTALL_DIR_TEMP" ]; then
@@ -465,6 +481,7 @@ do_install() {
   done
 
   download_and_install_binary
+  optimize_network_sysctl
 
   echo "正在生成配置文件: ${CONFIG_FILE} ..."
   mkdir -p "${CONFIG_DIR}"
@@ -618,6 +635,7 @@ do_update() {
   echo "=================================================="
 
   download_and_install_binary
+  optimize_network_sysctl
 
   if grep -q '^Description=' "${SERVICE_FILE}"; then
     sed -i "s|^Description=.*|Description=Hysteria2 Server (Version ${HYSTERIA_VERSION})|" "${SERVICE_FILE}"
@@ -717,6 +735,9 @@ display_connection_info() {
   echo "    password: \"${yaml_password}\""
   echo "    sni: ${server_domain}"
   echo "    skip-cert-verify: false"
+  echo "    fast-open: true"
+  echo "    up: \"50 Mbps\""
+  echo "    down: \"200 Mbps\""
   echo "-----------------------------------------------"
   echo "提示：请确保域名 ${server_domain} 的 DNS 解析已指向本机公网 IP。"
   echo "-----------------------------------------------"
