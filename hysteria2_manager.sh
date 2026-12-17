@@ -142,6 +142,129 @@ validate_domain() {
   return 1
 }
 
+# 校验 Cloudflare API Token 状态及目标域名对应 Zone 的 DNS 权限
+verify_cloudflare_token_and_zones() {
+  local token="$1"
+  shift
+  local domains=("$@")
+
+  echo "正在通过 Cloudflare API 预检 Token 状态与域名 Zone 权限..."
+  local verify_resp
+  verify_resp=$(curl -sS --max-time 10 \
+    -H "Authorization: Bearer ${token}" \
+    -H "Content-Type: application/json" \
+    "https://api.cloudflare.com/client/v4/user/tokens/verify" 2>/dev/null)
+
+  if [ -z "$verify_resp" ]; then
+    echo "警告：无法连接到 Cloudflare API，跳过权限预检。"
+    return 0
+  fi
+
+  if ! echo "$verify_resp" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"active"'; then
+    echo "错误：Cloudflare API Token 无效或未处于 active 状态，请检查后重新输入。"
+    return 1
+  fi
+
+  local d clean_domain candidate zone_resp zone_id dns_resp
+  for d in "${domains[@]}"; do
+    clean_domain="${d#\*.}"
+    candidate="$clean_domain"
+    zone_id=""
+
+    while [[ "$candidate" == *.* ]]; do
+      zone_resp=$(curl -sS --max-time 10 \
+        -H "Authorization: Bearer ${token}" \
+        -H "Content-Type: application/json" \
+        "https://api.cloudflare.com/client/v4/zones?name=${candidate}" 2>/dev/null)
+      zone_id=$(echo "$zone_resp" | grep -oE '"id"[[:space:]]*:[[:space:]]*"[a-f0-9]{32}"' | head -n 1 | cut -d'"' -f4)
+      if [ -n "$zone_id" ]; then
+        break
+      fi
+      candidate="${candidate#*.}"
+      if [[ "$candidate" != *.* ]]; then
+        break
+      fi
+    done
+
+    if [ -z "$zone_id" ]; then
+      echo "错误：Cloudflare API Token 无法访问域名 \"${d}\" 所属的 Zone，请检查 Token 绑定的区域范围。"
+      return 1
+    fi
+
+    dns_resp=$(curl -sS --max-time 10 \
+      -H "Authorization: Bearer ${token}" \
+      -H "Content-Type: application/json" \
+      "https://api.cloudflare.com/client/v4/zones/${zone_id}/dns_records?per_page=1" 2>/dev/null)
+    if ! echo "$dns_resp" | grep -Eq '"success"[[:space:]]*:[[:space:]]*true'; then
+      echo "错误：Cloudflare API Token 缺少域名 \"${d}\" 对应 Zone 的 DNS 权限 (需包含 Zone:DNS:Edit)。"
+      return 1
+    fi
+  done
+
+  echo "Cloudflare API Token 及目标域名 Zone 权限校验通过。"
+  return 0
+}
+
+# 检测无 IPv6 路由但 /etc/resolv.conf 含 IPv6 DNS 的情况 (避免 ACME DNS 校验报 network is unreachable)
+check_ipv6_resolv_conf() {
+  if [ ! -r /etc/resolv.conf ]; then
+    return 0
+  fi
+  if ! grep -Eq '^[[:space:]]*nameserver[[:space:]]+.*:' /etc/resolv.conf; then
+    return 0
+  fi
+
+  local ipv6_ok=0
+  if check_command ip; then
+    if ip -6 route get 2001:4860:4860::8888 >/dev/null 2>&1; then
+      ipv6_ok=1
+    fi
+  elif curl -6 -fsS --max-time 3 https://api64.ipify.org >/dev/null 2>&1; then
+    ipv6_ok=1
+  fi
+
+  if [ "$ipv6_ok" -eq 0 ]; then
+    echo "警告：检测到本机无可用 IPv6 路由，但 /etc/resolv.conf 包含 IPv6 DNS，可能导致 ACME DNS-01 验证报 network is unreachable。"
+    local fix_resolv
+    read -r -p "是否自动备份 /etc/resolv.conf 并注释其中的 IPv6 DNS (确保保留 IPv4 DNS)？[Y/n] (默认 Y): " fix_resolv
+    fix_resolv=${fix_resolv:-Y}
+    if [[ "$fix_resolv" =~ ^[Yy]$ ]]; then
+      local backup_file="/etc/resolv.conf.bak.$(date +%Y%m%d%H%M%S)"
+      cp -f /etc/resolv.conf "$backup_file"
+      sed -i -E 's/^([[:space:]]*nameserver[[:space:]]+.*:.*)/# \1/' /etc/resolv.conf
+      if ! grep -Eq '^[[:space:]]*nameserver[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' /etc/resolv.conf; then
+        {
+          echo "nameserver 1.1.1.1"
+          echo "nameserver 8.8.8.8"
+        } >> /etc/resolv.conf
+      fi
+      echo "已注释 /etc/resolv.conf 中的 IPv6 DNS (原文件备份至 ${backup_file})。"
+    fi
+  fi
+}
+
+# 检查最近日志是否命中 Let's Encrypt HTTP 429 频控，命中则主动停止服务止损
+check_acme_rate_limit() {
+  local since_ts="$1"
+  local recent_logs
+  recent_logs=$(journalctl -u "${SERVICE_FILE_BASENAME}" --since "${since_ts}" --no-pager 2>/dev/null)
+  if echo "$recent_logs" | grep -Eqi 'HTTP 429|rateLimited|too many failed authorizations'; then
+    systemctl stop "${SERVICE_FILE_BASENAME}" >/dev/null 2>&1 || true
+    local retry_hint
+    retry_hint=$(echo "$recent_logs" | grep -oE 'retry after [^"]+' | head -n 1)
+    echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    echo "!! 错误：检测到 Let's Encrypt 触发 HTTP 429 频控限制！       !!"
+    echo "!! 已自动停止 hysteria2.service 防止继续重试顺延冷却时间。   !!"
+    if [ -n "$retry_hint" ]; then
+      echo "!! 限制恢复时间: ${retry_hint}"
+    fi
+    echo "!! 建议：等待冷却结束再运行 sudo $0 start，或换用其他子域名。!!"
+    echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    return 1
+  fi
+  return 0
+}
+
 # 清理临时文件
 cleanup_temp() {
   if [ -d "$INSTALL_DIR_TEMP" ]; then
@@ -284,11 +407,21 @@ do_install() {
       while true; do
         read -r -s -p "请输入 Cloudflare API Token (需具备目标域名的 Zone:DNS:Edit 权限): " CF_API_TOKEN
         echo
-        if [ -n "$CF_API_TOKEN" ]; then
+        if [ -z "$CF_API_TOKEN" ]; then
+          echo "错误：Cloudflare API Token 不能为空。"
+          continue
+        fi
+        if verify_cloudflare_token_and_zones "$CF_API_TOKEN" "${DOMAIN_LIST[@]}"; then
           break
         fi
-        echo "错误：Cloudflare API Token 不能为空。"
+        local retry_cf
+        read -r -p "是否重新输入 Cloudflare API Token？[Y/n] (默认 Y，输入 n 忽略并继续): " retry_cf
+        retry_cf=${retry_cf:-Y}
+        if [[ ! "$retry_cf" =~ ^[Yy]$ ]]; then
+          break
+        fi
       done
+      check_ipv6_resolv_conf
       break
     elif [ "$ACME_MODE" == "2" ]; then
       local has_wildcard=0
@@ -401,13 +534,15 @@ Description=Hysteria2 Server (Version ${HYSTERIA_VERSION})
 Documentation=https://v2.hysteria.network/
 After=network.target network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
 
 [Service]
 Type=simple
 WorkingDirectory=${CONFIG_DIR}
 ExecStart=${SERVER_BINARY_PATH} server -c ${CONFIG_FILE}
 Restart=on-failure
-RestartSec=5
+RestartSec=15
 LimitNOFILE=1048576
 User=root
 StandardOutput=journal
@@ -423,6 +558,8 @@ EOF
     echo "错误：设置开机自启失败。"
     exit 1
   fi
+  local start_ts
+  start_ts=$(date "+%Y-%m-%d %H:%M:%S")
   if ! systemctl restart "${SERVICE_FILE_BASENAME}"; then
     echo "错误：启动/重启 Hysteria2 服务失败。请检查日志。"
     status_service
@@ -430,7 +567,10 @@ EOF
     exit 1
   fi
 
-  sleep 2
+  sleep 3
+  if ! check_acme_rate_limit "${start_ts}"; then
+    exit 1
+  fi
   if systemctl is-active --quiet "${SERVICE_FILE_BASENAME}"; then
     echo ""
     echo "🎉 Hysteria2 服务已成功安装并启动！🎉"

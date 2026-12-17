@@ -150,6 +150,13 @@ Hysteria2 基于 QUIC（**UDP**）协议，使用多端口跳跃（例如 `20000
 
 由于本脚本使用真实域名并通过 ACME 自动签发受信任证书，客户端无需开启跳过证书验证（`skip-cert-verify: false`）。
 
+## 常见问题
+
+* **首次连接超时 / 需要重试几次**：Hysteria2 基于 UDP 的 QUIC 协议，客户端（如 FlClash / mihomo）冷启动首次建连时，本地 NAT/防火墙建立 UDP 会话映射可能存在短暂丢包或延迟，重试 2~3 次即可正常连通，后续使用会很稳定。
+* **Cloudflare API Token 校验失败**：使用 DNS-01 模式时，脚本会在启动前自动校验 Token 是否 `active` 以及是否具备目标域名 Zone 的 `Zone:DNS:Edit` 权限，避免带着无效权限消耗 Let's Encrypt 频控额度。
+* **Let's Encrypt `HTTP 429` 频控保护**：服务已配置 `StartLimitBurst=3`（5 分钟内最多自动重启 3 次）并在安装后检测 429 日志自动止损，防止反复重试顺延冷却时间。
+* **无 IPv6 路由时 DNS 传播报错**：若本机无 IPv6 路由但 `/etc/resolv.conf` 含 IPv6 DNS，安装脚本会自动检测并询问是否备份后注释 IPv6 DNS。
+
 ## 免责声明
 
 * 本脚本仅供学习和技术研究使用，请勿用于任何非法用途。
