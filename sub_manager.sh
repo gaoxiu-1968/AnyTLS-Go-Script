@@ -353,6 +353,7 @@ sync_subscription() {
     server: ${hy2_domain}
     port: ${hy2_start}
     ports: ${hy2_range}
+    hop-interval: 30
     password: \"${escaped_hy2_pwd}\"
     sni: ${hy2_domain}
     skip-cert-verify: false
@@ -409,7 +410,13 @@ external-controller: :9090
 ipv6: false
 unified-delay: true
 tcp-concurrent: true
+keep-alive-idle: 15
+keep-alive-interval: 15
 find-process-mode: strict
+
+profile:
+  store-selected: true
+  store-fake-ip: true
 
 geodata-mode: true
 geo-auto-update: true
@@ -422,6 +429,7 @@ geox-url:
 dns:
   enable: true
   ipv6: false
+  cache-algorithm: arc
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   fake-ip-filter:
@@ -468,8 +476,9 @@ EOF
     echo "  - name: \"♻️ 自动选择\""
     echo "    type: url-test"
     echo "    url: https://www.gstatic.com/generate_204"
-    echo "    interval: 300"
-    echo "    tolerance: 50"
+    echo "    interval: 180"
+    echo "    tolerance: 30"
+    echo "    lazy: true"
     echo "    proxies:"
     if [ ${#proxy_names[@]} -gt 0 ]; then
       printf "%b" "${name_lines}"

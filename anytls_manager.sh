@@ -127,20 +127,29 @@ get_public_ip() {
   fi
 }
 
-# 优化系统内核网络参数 (开启 TCP BBR 并调大网络缓冲区，提升代理吞吐与稳定性)
+# 优化系统内核网络参数 (开启 BBR、TFO、关闭空闲慢启动并调大 16MB 网络缓冲区)
 optimize_network_sysctl() {
   local sysctl_file="/etc/sysctl.d/99-proxy-opt.conf"
   cat > "${sysctl_file}" << 'EOF'
-# Proxy network performance tuning (BBR + 16MB UDP/TCP buffers)
+# Proxy extreme low-latency & high-throughput tuning
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
+net.ipv4.tcp_fastopen = 3
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_mtu_probing = 1
 net.core.rmem_max = 16777216
 net.core.wmem_max = 16777216
 net.core.rmem_default = 262144
 net.core.wmem_default = 262144
+net.ipv4.tcp_rmem = 4096 87380 16777216
+net.ipv4.tcp_wmem = 4096 65536 16777216
+net.ipv4.udp_rmem_min = 16384
+net.ipv4.udp_wmem_min = 16384
+net.core.netdev_max_backlog = 16384
+net.core.somaxconn = 4096
 EOF
   sysctl --system >/dev/null 2>&1 || sysctl -p "${sysctl_file}" >/dev/null 2>&1 || true
-  echo "已优化系统网络参数 (TCP BBR + 16MB 网络缓冲区)。"
+  echo "已应用极致网络内核参数 (BBR + TFO + 关闭空闲慢启动 + 16MB 网络缓冲区)。"
 }
 
 # 清理临时文件
