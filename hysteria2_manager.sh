@@ -389,6 +389,8 @@ net.ipv4.udp_rmem_min = 16384
 net.ipv4.udp_wmem_min = 16384
 net.core.netdev_max_backlog = 16384
 net.core.somaxconn = 4096
+# 限制未发送数据在 socket 中的积压量，降低 TCP 交互延迟 (配合 BBR)
+net.ipv4.tcp_notsent_lowat = 16384
 EOF
   sysctl --system >/dev/null 2>&1 || sysctl -p "${sysctl_file}" >/dev/null 2>&1 || true
   echo "已应用极致网络内核参数 (BBR + TFO + 关闭空闲慢启动 + 16MB UDP/TCP 缓冲区)。"
@@ -846,12 +848,13 @@ display_connection_info() {
   echo "    server: ${server_domain}"
   echo "    port: ${start_port}"
   echo "    ports: ${port_range}"
+  echo "    hop-interval: 30"
   echo "    password: \"${yaml_password}\""
   echo "    sni: ${server_domain}"
   echo "    skip-cert-verify: false"
   echo "    fast-open: true"
-  echo "    up: \"30 Mbps\""
-  echo "    down: \"30 Mbps\""
+  echo "    up: \"20 Mbps\""
+  echo "    down: \"35 Mbps\""
   echo "-----------------------------------------------"
   echo "提示：请确保域名 ${server_domain} 的 DNS 解析已指向本机公网 IP。"
   echo "-----------------------------------------------"

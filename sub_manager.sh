@@ -164,12 +164,40 @@ render_from_template() {
   local output_path="$3"
   shift 3
 
+  # 故障转移组通过环境变量 FAILOVER_GROUP 传入 (格式: 组名|成员1|成员2...)
   python3 - "$template_path" "$nodes_path" "$output_path" "$@" << 'PYEOF'
+import os
 import re
 import sys
 
 template_path, nodes_path, output_path = sys.argv[1:4]
 proxy_names = sys.argv[4:]
+
+failover_groups = []
+for raw in os.environ.get("FAILOVER_GROUP", "").splitlines():
+    parts = [p for p in raw.split("|") if p]
+    if len(parts) >= 2:
+        failover_groups.append((parts[0], parts[1:]))
+failover_group_names = [g[0] for g in failover_groups]
+
+# 客户端低延迟全局选项 (模板中未显式配置时自动补充)
+perf_defaults = [
+    ("tcp-concurrent", "tcp-concurrent: true # 域名解析出多个 IP 时并发连接，取最快的"),
+]
+
+
+def render_failover_groups(item_indent="  "):
+    res = []
+    for gname, members in failover_groups:
+        res.append(f'{item_indent}- name: "{gname}"')
+        res.append(f"{item_indent}  type: fallback")
+        res.append(f"{item_indent}  url: https://www.gstatic.com/generate_204")
+        res.append(f"{item_indent}  interval: 120")
+        res.append(f"{item_indent}  timeout: 3000")
+        res.append(f"{item_indent}  proxies:")
+        for m in members:
+            res.append(f'{item_indent}    - "{m}"')
+    return res
 
 with open(nodes_path, "r", encoding="utf-8") as f:
     nodes_lines = [line for line in f.read().splitlines() if not line.lstrip().startswith("#")]
@@ -193,7 +221,8 @@ def clean_yaml_scalar(val: str) -> str:
         return val[1:-1]
     return val
 
-out = []
+existing_top_keys = {m.group(1) for m in (re.match(r"^([A-Za-z0-9_-]+)\s*:", l) for l in lines) if m}
+out = [text for key, text in perf_defaults if key not in existing_top_keys]
 i = 0
 n = len(lines)
 in_proxy_groups = False
@@ -216,6 +245,7 @@ while i < n:
             in_proxy_groups = True
             current_group = None
             out.append(line)
+            out.extend(render_failover_groups())
             i += 1
             continue
         else:
@@ -239,6 +269,8 @@ while i < n:
             item_indent = indent + "  "
             out.append(f"{indent}proxies:")
             if current_group == "🚀 节点选择":
+                for gname in failover_group_names:
+                    out.append(f'{item_indent}- "{gname}"')
                 if proxy_names:
                     out.append(f'{item_indent}- "♻️ 自动选择"')
                     for pname in proxy_names:
@@ -289,17 +321,19 @@ sync_subscription() {
   mkdir -p "${SUB_DIR}"
   chmod 700 "${SUB_DIR}"
 
-  local HY2_UP="30 Mbps" HY2_DOWN="30 Mbps"
+  # Hysteria2 Brutal 带宽 (默认 20/35 Mbps，略低于 5 MB/s 限速避免队列积压；填 bbr 则使用 BBR 自适应)
+  local HY2_UP HY2_DOWN
   if [ -r "${ENV_FILE}" ]; then
     # shellcheck disable=SC1090
     source "${ENV_FILE}"
   fi
-  HY2_UP="${HY2_UP:-30 Mbps}"
-  HY2_DOWN="${HY2_DOWN:-30 Mbps}"
+  HY2_UP="${HY2_UP:-20 Mbps}"
+  HY2_DOWN="${HY2_DOWN:-35 Mbps}"
 
   local proxy_blocks=""
   local proxy_names=()
   local server_ip=""
+  local anytls_node="" hy2_node=""
 
   # 1. 采集本机 AnyTLS 节点
   if [ -r "${ANYTLS_SERVICE_FILE}" ]; then
@@ -318,9 +352,9 @@ sync_subscription() {
         server_ip="${SUB_HOST:-YOUR_SERVER_IP}"
       fi
       escaped_pwd=$(yaml_escape "${anytls_password}")
-      local node_name="AnyTLS-${anytls_port}"
-      proxy_names+=("${node_name}")
-      proxy_blocks+="  - name: \"${node_name}\"
+      anytls_node="AnyTLS-${anytls_port}"
+      # 保持 2 个预建空闲会话，新连接无需重新 TCP+TLS 握手，跨境链路可省 2~3 个 RTT
+      proxy_blocks+="  - name: \"${anytls_node}\"
     type: anytls
     server: ${server_ip}
     port: ${anytls_port}
@@ -328,6 +362,9 @@ sync_subscription() {
     client-fingerprint: chrome
     udp: true
     skip-cert-verify: true
+    idle-session-check-interval: 30
+    idle-session-timeout: 30
+    min-idle-session: 2
 "
     fi
   fi
@@ -356,27 +393,37 @@ sync_subscription() {
     if [ -n "${hy2_range}" ] && [ -n "${hy2_domain}" ] && [ -n "${hy2_password}" ]; then
       hy2_start="${hy2_range%%-*}"
       escaped_hy2_pwd=$(yaml_escape "${hy2_password}")
-      local hy2_name="Hysteria2-${hy2_range}"
-      proxy_names+=("${hy2_name}")
-      proxy_blocks+="  - name: \"${hy2_name}\"
+      hy2_node="Hysteria2-${hy2_range}"
+      proxy_blocks+="  - name: \"${hy2_node}\"
     type: hysteria2
     server: ${hy2_domain}
     port: ${hy2_start}
     ports: ${hy2_range}
+    hop-interval: 30
     password: \"${escaped_hy2_pwd}\"
     sni: ${hy2_domain}
     skip-cert-verify: false
     fast-open: true
 "
-      if [ -n "${HY2_UP}" ]; then
+      if [ -n "${HY2_UP}" ] && [ -n "${HY2_DOWN}" ] && \
+         [[ ! "${HY2_UP}" =~ ^[Bb][Bb][Rr]$ ]] && [[ ! "${HY2_DOWN}" =~ ^[Bb][Bb][Rr]$ ]]; then
         proxy_blocks+="    up: \"$(yaml_escape "${HY2_UP}")\"
-"
-      fi
-      if [ -n "${HY2_DOWN}" ]; then
-        proxy_blocks+="    down: \"$(yaml_escape "${HY2_DOWN}")\"
+    down: \"$(yaml_escape "${HY2_DOWN}")\"
 "
       fi
     fi
+  fi
+
+  # 节点顺序: Hysteria2 (抗丢包) 优先，AnyTLS (TCP 预建会话) 作为 UDP 受限或大带宽时的补充
+  [ -n "${hy2_node}" ] && proxy_names+=("${hy2_node}")
+  [ -n "${anytls_node}" ] && proxy_names+=("${anytls_node}")
+
+  # 故障转移组: 同时存在两个节点时，优先 Hysteria2，UDP 被限速/阻断时自动切 AnyTLS
+  local failover_group=""
+  local failover_group_name=""
+  if [ -n "${hy2_node}" ] && [ -n "${anytls_node}" ]; then
+    failover_group_name="⚡ 故障转移"
+    failover_group="${failover_group_name}|${hy2_node}|${anytls_node}"
   fi
 
   # 3. 写入纯节点池文件 (nodes.yaml)
@@ -393,7 +440,7 @@ sync_subscription() {
 
   # 4. 写入含完整分流规则的 mihomo.yaml (优先使用自定义模板 /etc/proxy-sub/template.yaml)
   if [ -f "${TEMPLATE_FILE}" ]; then
-    render_from_template "${TEMPLATE_FILE}" "${NODES_CONFIG_FILE}" "${FULL_CONFIG_FILE}" "${proxy_names[@]}"
+    FAILOVER_GROUP="${failover_group}" render_from_template "${TEMPLATE_FILE}" "${NODES_CONFIG_FILE}" "${FULL_CONFIG_FILE}" "${proxy_names[@]}"
     chmod 600 "${FULL_CONFIG_FILE}"
     echo "订阅配置已基于自定义模板 (${TEMPLATE_FILE}) 同步完成，当前包含 ${#proxy_names[@]} 个节点：${proxy_names[*]:-无}"
     return 0
@@ -415,6 +462,7 @@ allow-lan: true
 mode: rule
 log-level: info
 external-controller: :9090
+tcp-concurrent: true
 
 geodata-mode: true
 geo-auto-update: true
@@ -435,9 +483,23 @@ EOF
 
     echo ""
     echo "proxy-groups:"
+    if [ -n "${failover_group}" ]; then
+      echo "  - name: \"${failover_group_name}\""
+      echo "    type: fallback"
+      echo "    url: https://www.gstatic.com/generate_204"
+      echo "    interval: 120"
+      echo "    timeout: 3000"
+      echo "    proxies:"
+      echo "      - \"${hy2_node}\""
+      echo "      - \"${anytls_node}\""
+      echo ""
+    fi
     echo "  - name: \"🚀 节点选择\""
     echo "    type: select"
     echo "    proxies:"
+    if [ -n "${failover_group_name}" ]; then
+      echo "      - \"${failover_group_name}\""
+    fi
     if [ ${#proxy_names[@]} -gt 0 ]; then
       echo "      - \"♻️ 自动选择\""
       printf "%b" "${name_lines}"
@@ -798,8 +860,9 @@ FULL_CONFIG_FILE=${FULL_CONFIG_FILE}
 NODES_CONFIG_FILE=${NODES_CONFIG_FILE}
 TLS_CERT=${TLS_CERT}
 TLS_KEY=${TLS_KEY}
-HY2_UP="30 Mbps"
-HY2_DOWN="30 Mbps"
+# Hysteria2 Brutal 带宽 (默认 20/35 Mbps，略低于 5 MB/s 限速避免队列积压；填 bbr 则使用 BBR 自适应)
+HY2_UP="20 Mbps"
+HY2_DOWN="35 Mbps"
 EOF
   chmod 600 "${ENV_FILE}"
 

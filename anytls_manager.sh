@@ -143,6 +143,8 @@ net.ipv4.udp_rmem_min = 16384
 net.ipv4.udp_wmem_min = 16384
 net.core.netdev_max_backlog = 16384
 net.core.somaxconn = 4096
+# 限制未发送数据在 socket 中的积压量，降低 TCP 交互延迟 (配合 BBR)
+net.ipv4.tcp_notsent_lowat = 16384
 EOF
   sysctl --system >/dev/null 2>&1 || sysctl -p "${sysctl_file}" >/dev/null 2>&1 || true
   echo "已应用极致网络内核参数 (BBR + TFO + 关闭空闲慢启动 + 16MB 网络缓冲区)。"
@@ -423,6 +425,9 @@ display_connection_info() {
     echo "    client-fingerprint: chrome"
     echo "    udp: true"
     echo "    skip-cert-verify: true"
+    echo "    idle-session-check-interval: 30"
+    echo "    idle-session-timeout: 30"
+    echo "    min-idle-session: 2 # 预建空闲会话，新连接免握手，降低首包延迟"
     echo "-----------------------------------------------"
 }
 
