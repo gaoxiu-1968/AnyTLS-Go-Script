@@ -279,13 +279,13 @@ sync_subscription() {
   mkdir -p "${SUB_DIR}"
   chmod 700 "${SUB_DIR}"
 
-  local HY2_UP="50 Mbps" HY2_DOWN="200 Mbps"
+  local HY2_UP="30 Mbps" HY2_DOWN="30 Mbps"
   if [ -r "${ENV_FILE}" ]; then
     # shellcheck disable=SC1090
     source "${ENV_FILE}"
   fi
-  HY2_UP="${HY2_UP:-50 Mbps}"
-  HY2_DOWN="${HY2_DOWN:-200 Mbps}"
+  HY2_UP="${HY2_UP:-30 Mbps}"
+  HY2_DOWN="${HY2_DOWN:-30 Mbps}"
 
   local proxy_blocks=""
   local proxy_names=()
@@ -353,7 +353,6 @@ sync_subscription() {
     server: ${hy2_domain}
     port: ${hy2_start}
     ports: ${hy2_range}
-    hop-interval: 30
     password: \"${escaped_hy2_pwd}\"
     sni: ${hy2_domain}
     skip-cert-verify: false
@@ -403,20 +402,9 @@ sync_subscription() {
 
 mixed-port: 7897
 allow-lan: true
-bind-address: "*"
 mode: rule
 log-level: info
 external-controller: :9090
-ipv6: false
-unified-delay: true
-tcp-concurrent: true
-keep-alive-idle: 15
-keep-alive-interval: 15
-find-process-mode: strict
-
-profile:
-  store-selected: true
-  store-fake-ip: true
 
 geodata-mode: true
 geo-auto-update: true
@@ -425,33 +413,6 @@ geox-url:
   geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
   geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
   mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"
-
-dns:
-  enable: true
-  ipv6: false
-  cache-algorithm: arc
-  enhanced-mode: fake-ip
-  fake-ip-range: 198.18.0.1/16
-  fake-ip-filter:
-    - "*.lan"
-    - "*.local"
-    - "localhost.ptlogin2.qq.com"
-    - "+.msftconnecttest.com"
-    - "+.msftncsi.com"
-    - "+.stun.*.*"
-    - "+.stun.*.*.*"
-    - "time.*.com"
-    - "ntp.*.com"
-  default-nameserver:
-    - 223.5.5.5
-    - 119.29.29.29
-  nameserver:
-    - system
-    - 223.5.5.5
-    - 119.29.29.29
-  proxy-server-nameserver:
-    - 223.5.5.5
-    - 119.29.29.29
 
 EOF
 
@@ -827,8 +788,8 @@ FULL_CONFIG_FILE=${FULL_CONFIG_FILE}
 NODES_CONFIG_FILE=${NODES_CONFIG_FILE}
 TLS_CERT=${TLS_CERT}
 TLS_KEY=${TLS_KEY}
-HY2_UP="50 Mbps"
-HY2_DOWN="200 Mbps"
+HY2_UP="30 Mbps"
+HY2_DOWN="30 Mbps"
 EOF
   chmod 600 "${ENV_FILE}"
 
