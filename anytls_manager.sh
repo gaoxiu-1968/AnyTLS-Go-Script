@@ -289,6 +289,9 @@ EOF
         SERVER_IP=$(get_public_ip)
         display_connection_info "${SERVER_IP}" "${ANYTLS_PORT}" "${ANYTLS_PASSWORD}"
         display_firewall_hint "${ANYTLS_PORT}"
+        if [ -x "/usr/local/bin/proxy-sub" ]; then
+            /usr/local/bin/proxy-sub sync || true
+        fi
         display_manage_commands
     else
         echo "错误: AnyTLS 服务未能成功启动。"; status_service; journalctl -u "${SERVICE_FILE_BASENAME}" -n 20 --no-pager; exit 1;
@@ -359,7 +362,9 @@ do_uninstall() {
     else
         echo "未找到服务端程序 ${SERVER_BINARY_PATH}。"
     fi
-    # Consider removing /etc/anytls-server if config files were stored there. Not in this script.
+    if [ -x "/usr/local/bin/proxy-sub" ]; then
+        /usr/local/bin/proxy-sub sync || true
+    fi
     echo "AnyTLS-Go 服务卸载完成。"
 }
 

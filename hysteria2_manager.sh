@@ -438,6 +438,9 @@ EOF
     primary_domain=$(pick_client_domain "${DOMAIN_LIST[@]}")
     display_connection_info "${primary_domain}" "${PORT_RANGE}" "${HY2_PASSWORD}"
     display_firewall_hint "${PORT_RANGE}" "${ACME_MODE}"
+    if [ -x "/usr/local/bin/proxy-sub" ]; then
+      /usr/local/bin/proxy-sub sync || true
+    fi
     display_manage_commands
   else
     echo "错误：Hysteria2 服务未能成功启动。"
@@ -525,6 +528,10 @@ do_uninstall() {
   if [ -d "${CONFIG_DIR}" ]; then
     rm -rf "${CONFIG_DIR}"
     echo "配置与证书目录 ${CONFIG_DIR} 已移除。"
+  fi
+
+  if [ -x "/usr/local/bin/proxy-sub" ]; then
+    /usr/local/bin/proxy-sub sync || true
   fi
 
   echo "Hysteria2 服务卸载完成。"
