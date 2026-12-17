@@ -80,51 +80,47 @@ get_latest_version() {
   return 1
 }
 
-# 获取公网 IP 地址
+# 获取公网 IP 地址 (命中即返回)
 get_public_ip() {
-  echo "正在尝试获取服务器公网IP地址..." >&2 # Output to stderr
-  local IP_CANDIDATES=()
-  IP_CANDIDATES+=("$(curl -s --max-time 8 --ipv4 https://api.ipify.org)")
-  IP_CANDIDATES+=("$(curl -s --max-time 8 --ipv4 https://ipinfo.io/ip)")
-  IP_CANDIDATES+=("$(curl -s --max-time 8 --ipv4 https://checkip.amazonaws.com)")
-  IP_CANDIDATES+=("$(curl -s --max-time 8 --ipv4 https://icanhazip.com)")
-  
-  local valid_ip=""
-  for ip_candidate in "${IP_CANDIDATES[@]}"; do
+  echo "正在尝试获取服务器公网IP地址..." >&2
+  local urls=(
+    "https://api.ipify.org"
+    "https://ipinfo.io/ip"
+    "https://checkip.amazonaws.com"
+    "https://icanhazip.com"
+  )
+  local url ip_candidate
+  for url in "${urls[@]}"; do
+    ip_candidate=$(curl -fsS --max-time 6 --ipv4 "$url" 2>/dev/null | tr -d '[:space:]')
     if [[ "$ip_candidate" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
       if ! [[ "$ip_candidate" =~ ^10\. ]] && \
          ! [[ "$ip_candidate" =~ ^172\.(1[6-9]|2[0-9]|3[0-1])\. ]] && \
          ! [[ "$ip_candidate" =~ ^192\.168\. ]] && \
          ! [[ "$ip_candidate" =~ ^127\. ]]; then
-        valid_ip="$ip_candidate"
-        break
+        echo "$ip_candidate"
+        return 0
       fi
     fi
   done
 
-  if [ -n "$valid_ip" ]; then
-    echo "$valid_ip"
-    return 0
-  else
-    local local_ips
-    local_ips=$(hostname -I 2>/dev/null)
-    if [ -n "$local_ips" ]; then
-        for ip_candidate in $local_ips; do
-             if [[ "$ip_candidate" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
-                if ! [[ "$ip_candidate" =~ ^10\. ]] && \
-                   ! [[ "$ip_candidate" =~ ^172\.(1[6-9]|2[0-9]|3[0-1])\. ]] && \
-                   ! [[ "$ip_candidate" =~ ^192\.168\. ]] && \
-                   ! [[ "$ip_candidate" =~ ^127\. ]]; then
-                    echo "$ip_candidate"
-                    echo "警告: 上述IP地址通过 'hostname -I' 获取，请确认其为公网IP。" >&2
-                    return 0
-                fi
-            fi
-        done
-    fi
-    echo "" # Return empty if no IP found
-    return 1
+  local local_ips
+  local_ips=$(hostname -I 2>/dev/null)
+  if [ -n "$local_ips" ]; then
+    for ip_candidate in $local_ips; do
+      if [[ "$ip_candidate" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
+        if ! [[ "$ip_candidate" =~ ^10\. ]] && \
+           ! [[ "$ip_candidate" =~ ^172\.(1[6-9]|2[0-9]|3[0-1])\. ]] && \
+           ! [[ "$ip_candidate" =~ ^192\.168\. ]] && \
+           ! [[ "$ip_candidate" =~ ^127\. ]]; then
+          echo "$ip_candidate"
+          echo "警告: 上述IP地址通过 'hostname -I' 获取，请确认其为公网IP。" >&2
+          return 0
+        fi
+      fi
+    done
   fi
+  echo ""
+  return 1
 }
 
 # 优化系统内核网络参数 (开启 BBR、TFO、关闭空闲慢启动并调大 16MB 网络缓冲区)
@@ -435,11 +431,31 @@ display_firewall_hint() {
     echo "【端口放行提醒】"
     echo "  1. 请在云服务商控制台（安全组/防火墙）放行入站端口: TCP ${server_port}"
     if check_command ufw && ufw status 2>/dev/null | grep -qi "Status: active"; then
-        echo "  2. 检测到本机已启用 ufw 防火墙，请执行:"
-        echo "     sudo ufw allow ${server_port}/tcp"
+        local allow_fw
+        read -r -p "  2. 检测到本机 ufw 防火墙已启用，是否立即自动放行 TCP ${server_port}？[Y/n] (默认 Y): " allow_fw
+        allow_fw=${allow_fw:-Y}
+        if [[ "$allow_fw" =~ ^[Yy]$ ]]; then
+            if ufw allow "${server_port}/tcp" >/dev/null 2>&1; then
+                echo "     已自动放行 ufw: TCP ${server_port}"
+            else
+                echo "     自动放行失败，请手动执行: sudo ufw allow ${server_port}/tcp"
+            fi
+        else
+            echo "     请手动执行: sudo ufw allow ${server_port}/tcp"
+        fi
     elif check_command firewall-cmd && systemctl is-active --quiet firewalld 2>/dev/null; then
-        echo "  2. 检测到本机已启用 firewalld 防火墙，请执行:"
-        echo "     sudo firewall-cmd --permanent --add-port=${server_port}/tcp && sudo firewall-cmd --reload"
+        local allow_fw
+        read -r -p "  2. 检测到本机 firewalld 防火墙已启用，是否立即自动放行 TCP ${server_port}？[Y/n] (默认 Y): " allow_fw
+        allow_fw=${allow_fw:-Y}
+        if [[ "$allow_fw" =~ ^[Yy]$ ]]; then
+            if firewall-cmd --permanent --add-port="${server_port}/tcp" >/dev/null 2>&1 && firewall-cmd --reload >/dev/null 2>&1; then
+                echo "     已自动放行 firewalld: TCP ${server_port}"
+            else
+                echo "     自动放行失败，请手动执行: sudo firewall-cmd --permanent --add-port=${server_port}/tcp && sudo firewall-cmd --reload"
+            fi
+        else
+            echo "     请手动执行: sudo firewall-cmd --permanent --add-port=${server_port}/tcp && sudo firewall-cmd --reload"
+        fi
     else
         echo "  2. 如本机启用了 ufw / firewalld / iptables，请同步放行 TCP ${server_port} 端口。"
     fi

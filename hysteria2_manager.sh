@@ -142,6 +142,110 @@ validate_domain() {
   return 1
 }
 
+# 获取本机公网 IPv4 地址 (命中即返回)
+get_public_ip() {
+  local urls=(
+    "https://api.ipify.org"
+    "https://ipinfo.io/ip"
+    "https://checkip.amazonaws.com"
+    "https://icanhazip.com"
+  )
+  local url ip_candidate
+  for url in "${urls[@]}"; do
+    ip_candidate=$(curl -fsS --max-time 6 --ipv4 "$url" 2>/dev/null | tr -d '[:space:]')
+    if [[ "$ip_candidate" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
+      if ! [[ "$ip_candidate" =~ ^10\. ]] && \
+         ! [[ "$ip_candidate" =~ ^172\.(1[6-9]|2[0-9]|3[0-1])\. ]] && \
+         ! [[ "$ip_candidate" =~ ^192\.168\. ]] && \
+         ! [[ "$ip_candidate" =~ ^127\. ]]; then
+        echo "$ip_candidate"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+# 可选自动在 Cloudflare 创建/更新灰云 A 记录 (仅 DNS，指向本机公网 IP)
+ensure_cloudflare_a_record() {
+  local token="$1"
+  shift
+  local domains=("$@")
+  local target_domain="" d
+  for d in "${domains[@]}"; do
+    if [[ "$d" != \*.* ]]; then
+      target_domain="$d"
+      break
+    fi
+  done
+  [ -z "$target_domain" ] && return 0
+
+  local public_ip
+  public_ip=$(get_public_ip)
+  if [ -z "$public_ip" ]; then
+    echo "警告：未能自动获取本机公网 IP，跳过 Cloudflare A 记录自动配置。"
+    return 0
+  fi
+
+  local candidate="$target_domain" zone_resp zone_id=""
+  while [[ "$candidate" == *.* ]]; do
+    zone_resp=$(curl -sS --max-time 10 \
+      -H "Authorization: Bearer ${token}" \
+      -H "Content-Type: application/json" \
+      "https://api.cloudflare.com/client/v4/zones?name=${candidate}" 2>/dev/null)
+    zone_id=$(echo "$zone_resp" | grep -oE '"id"[[:space:]]*:[[:space:]]*"[a-f0-9]{32}"' | head -n 1 | cut -d'"' -f4)
+    [ -n "$zone_id" ] && break
+    candidate="${candidate#*.}"
+    [[ "$candidate" != *.* ]] && break
+  done
+  [ -z "$zone_id" ] && return 0
+
+  local rec_resp rec_id rec_ip rec_proxied
+  rec_resp=$(curl -sS --max-time 10 \
+    -H "Authorization: Bearer ${token}" \
+    -H "Content-Type: application/json" \
+    "https://api.cloudflare.com/client/v4/zones/${zone_id}/dns_records?type=A&name=${target_domain}" 2>/dev/null)
+  rec_id=$(echo "$rec_resp" | grep -oE '"id"[[:space:]]*:[[:space:]]*"[a-f0-9]{32}"' | head -n 1 | cut -d'"' -f4)
+  rec_ip=$(echo "$rec_resp" | grep -oE '"content"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n 1 | cut -d'"' -f4)
+  rec_proxied=$(echo "$rec_resp" | grep -oE '"proxied"[[:space:]]*:[[:space:]]*(true|false)' | head -n 1 | awk -F':' '{gsub(/[[:space:]]/,"",$2); print $2}')
+
+  if [ -n "$rec_id" ] && [ "$rec_ip" == "$public_ip" ] && [ "$rec_proxied" == "false" ]; then
+    echo "Cloudflare 灰云 A 记录已就绪: ${target_domain} -> ${public_ip} (仅 DNS)。"
+    return 0
+  fi
+
+  local action_desc="创建"
+  [ -n "$rec_id" ] && action_desc="更新"
+  local confirm_dns
+  read -r -p "是否自动在 Cloudflare ${action_desc}灰云 A 记录 (${target_domain} -> ${public_ip}，关闭小黄云)？[Y/n] (默认 Y): " confirm_dns
+  confirm_dns=${confirm_dns:-Y}
+  if [[ ! "$confirm_dns" =~ ^[Yy]$ ]]; then
+    return 0
+  fi
+
+  local payload="{\"type\":\"A\",\"name\":\"${target_domain}\",\"content\":\"${public_ip}\",\"ttl\":1,\"proxied\":false}"
+  local write_resp
+  if [ -n "$rec_id" ]; then
+    write_resp=$(curl -sS --max-time 10 -X PUT \
+      -H "Authorization: Bearer ${token}" \
+      -H "Content-Type: application/json" \
+      --data "${payload}" \
+      "https://api.cloudflare.com/client/v4/zones/${zone_id}/dns_records/${rec_id}" 2>/dev/null)
+  else
+    write_resp=$(curl -sS --max-time 10 -X POST \
+      -H "Authorization: Bearer ${token}" \
+      -H "Content-Type: application/json" \
+      --data "${payload}" \
+      "https://api.cloudflare.com/client/v4/zones/${zone_id}/dns_records" 2>/dev/null)
+  fi
+
+  if echo "$write_resp" | grep -Eq '"success"[[:space:]]*:[[:space:]]*true'; then
+    echo "Cloudflare 灰云 A 记录已${action_desc}成功: ${target_domain} -> ${public_ip} (仅 DNS)。"
+  else
+    echo "警告：Cloudflare A 记录自动${action_desc}失败，请稍后在 Cloudflare 面板手动添加。"
+  fi
+}
+
 # 校验 Cloudflare API Token 状态及目标域名对应 Zone 的 DNS 权限
 verify_cloudflare_token_and_zones() {
   local token="$1"
@@ -447,6 +551,7 @@ do_install() {
         fi
       done
       check_ipv6_resolv_conf
+      ensure_cloudflare_a_record "$CF_API_TOKEN" "${DOMAIN_LIST[@]}"
       break
     elif [ "$ACME_MODE" == "2" ]; then
       local has_wildcard=0
@@ -760,11 +865,31 @@ display_firewall_hint() {
   echo "【端口放行提醒】"
   echo "  1. 请在云服务商控制台（安全组/防火墙）放行入站端口: UDP ${port_range}"
   if check_command ufw && ufw status 2>/dev/null | grep -qi "Status: active"; then
-    echo "  2. 检测到本机已启用 ufw 防火墙，请执行:"
-    echo "     sudo ufw allow ${ufw_range}/udp"
+    local allow_fw
+    read -r -p "  2. 检测到本机 ufw 防火墙已启用，是否立即自动放行 UDP ${port_range}？[Y/n] (默认 Y): " allow_fw
+    allow_fw=${allow_fw:-Y}
+    if [[ "$allow_fw" =~ ^[Yy]$ ]]; then
+      if ufw allow "${ufw_range}/udp" >/dev/null 2>&1; then
+        echo "     已自动放行 ufw: UDP ${port_range}"
+      else
+        echo "     自动放行失败，请手动执行: sudo ufw allow ${ufw_range}/udp"
+      fi
+    else
+      echo "     请手动执行: sudo ufw allow ${ufw_range}/udp"
+    fi
   elif check_command firewall-cmd && systemctl is-active --quiet firewalld 2>/dev/null; then
-    echo "  2. 检测到本机已启用 firewalld 防火墙，请执行:"
-    echo "     sudo firewall-cmd --permanent --add-port=${port_range}/udp && sudo firewall-cmd --reload"
+    local allow_fw
+    read -r -p "  2. 检测到本机 firewalld 防火墙已启用，是否立即自动放行 UDP ${port_range}？[Y/n] (默认 Y): " allow_fw
+    allow_fw=${allow_fw:-Y}
+    if [[ "$allow_fw" =~ ^[Yy]$ ]]; then
+      if firewall-cmd --permanent --add-port="${port_range}/udp" >/dev/null 2>&1 && firewall-cmd --reload >/dev/null 2>&1; then
+        echo "     已自动放行 firewalld: UDP ${port_range}"
+      else
+        echo "     自动放行失败，请手动执行: sudo firewall-cmd --permanent --add-port=${port_range}/udp && sudo firewall-cmd --reload"
+      fi
+    else
+      echo "     请手动执行: sudo firewall-cmd --permanent --add-port=${port_range}/udp && sudo firewall-cmd --reload"
+    fi
   else
     echo "  2. 如本机启用了 ufw / firewalld / iptables，请同步放行 UDP ${port_range} 端口。"
   fi

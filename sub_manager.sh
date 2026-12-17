@@ -276,6 +276,16 @@ PYEOF
 sync_subscription() {
   require_root "sync"
 
+  # 若当前从下载的脚本运行 sync，自动同步更新 /usr/local/bin/proxy-sub 副本
+  if [ -f "$0" ] && [ -f "${MANAGER_INSTALL_PATH}" ]; then
+    local self_path
+    self_path=$(realpath "$0" 2>/dev/null || echo "$0")
+    if [ "${self_path}" != "${MANAGER_INSTALL_PATH}" ]; then
+      cp -f "$0" "${MANAGER_INSTALL_PATH}"
+      chmod 755 "${MANAGER_INSTALL_PATH}"
+    fi
+  fi
+
   mkdir -p "${SUB_DIR}"
   chmod 700 "${SUB_DIR}"
 
@@ -911,11 +921,31 @@ display_firewall_hint() {
   echo "【端口放行提醒】"
   echo "  1. 请在云服务商控制台（安全组/防火墙）放行入站端口: TCP ${sub_port}"
   if check_command ufw && ufw status 2>/dev/null | grep -qi "Status: active"; then
-    echo "  2. 检测到本机已启用 ufw 防火墙，请执行:"
-    echo "     sudo ufw allow ${sub_port}/tcp"
+    local allow_fw
+    read -r -p "  2. 检测到本机 ufw 防火墙已启用，是否立即自动放行 TCP ${sub_port}？[Y/n] (默认 Y): " allow_fw
+    allow_fw=${allow_fw:-Y}
+    if [[ "$allow_fw" =~ ^[Yy]$ ]]; then
+      if ufw allow "${sub_port}/tcp" >/dev/null 2>&1; then
+        echo "     已自动放行 ufw: TCP ${sub_port}"
+      else
+        echo "     自动放行失败，请手动执行: sudo ufw allow ${sub_port}/tcp"
+      fi
+    else
+      echo "     请手动执行: sudo ufw allow ${sub_port}/tcp"
+    fi
   elif check_command firewall-cmd && systemctl is-active --quiet firewalld 2>/dev/null; then
-    echo "  2. 检测到本机已启用 firewalld 防火墙，请执行:"
-    echo "     sudo firewall-cmd --permanent --add-port=${sub_port}/tcp && sudo firewall-cmd --reload"
+    local allow_fw
+    read -r -p "  2. 检测到本机 firewalld 防火墙已启用，是否立即自动放行 TCP ${sub_port}？[Y/n] (默认 Y): " allow_fw
+    allow_fw=${allow_fw:-Y}
+    if [[ "$allow_fw" =~ ^[Yy]$ ]]; then
+      if firewall-cmd --permanent --add-port="${sub_port}/tcp" >/dev/null 2>&1 && firewall-cmd --reload >/dev/null 2>&1; then
+        echo "     已自动放行 firewalld: TCP ${sub_port}"
+      else
+        echo "     自动放行失败，请手动执行: sudo firewall-cmd --permanent --add-port=${sub_port}/tcp && sudo firewall-cmd --reload"
+      fi
+    else
+      echo "     请手动执行: sudo firewall-cmd --permanent --add-port=${sub_port}/tcp && sudo firewall-cmd --reload"
+    fi
   else
     echo "  2. 如本机启用了 ufw / firewalld / iptables，请同步放行 TCP ${sub_port} 端口。"
   fi
