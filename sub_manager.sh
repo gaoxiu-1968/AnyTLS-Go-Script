@@ -625,10 +625,12 @@ import os
 import ssl
 import sys
 import threading
+import urllib.parse
 
 
 SUB_PORT = int(os.environ.get("SUB_PORT", "8843"))
 SUB_TOKEN = os.environ.get("SUB_TOKEN", "").strip()
+SUB_NAME = os.environ.get("SUB_NAME", "知识就是力量📚").strip()
 FULL_CONFIG_FILE = os.environ.get("FULL_CONFIG_FILE", "/etc/proxy-sub/mihomo.yaml")
 NODES_CONFIG_FILE = os.environ.get("NODES_CONFIG_FILE", "/etc/proxy-sub/nodes.yaml")
 TLS_CERT = os.environ.get("TLS_CERT", "").strip()
@@ -696,7 +698,11 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"404 Not Found\n")
 
-    def _serve_file(self, filepath):
+    def _content_disposition(self, name):
+        encoded = urllib.parse.quote(name, safe="")
+        return f"attachment; filename*=UTF-8''{encoded}"
+
+    def _serve_file(self, filepath, profile_name=""):
         try:
             with open(filepath, "rb") as f:
                 data = f.read()
@@ -708,6 +714,8 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Profile-Update-Interval", "6")
+        if profile_name:
+            self.send_header("Content-Disposition", self._content_disposition(profile_name))
         self.end_headers()
         self.wfile.write(data)
 
@@ -717,9 +725,9 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
         nodes_path = f"/sub/{SUB_TOKEN}/nodes.yaml"
 
         if SUB_TOKEN and hmac.compare_digest(path, full_path):
-            self._serve_file(FULL_CONFIG_FILE)
+            self._serve_file(FULL_CONFIG_FILE, SUB_NAME)
         elif SUB_TOKEN and hmac.compare_digest(path, nodes_path):
-            self._serve_file(NODES_CONFIG_FILE)
+            self._serve_file(NODES_CONFIG_FILE, f"{SUB_NAME}-nodes" if SUB_NAME else "")
         else:
             self._send_404()
 
@@ -728,12 +736,19 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
         full_path = f"/sub/{SUB_TOKEN}/mihomo.yaml"
         nodes_path = f"/sub/{SUB_TOKEN}/nodes.yaml"
 
-        if SUB_TOKEN and (
-            hmac.compare_digest(path, full_path) or hmac.compare_digest(path, nodes_path)
-        ):
+        if SUB_TOKEN and hmac.compare_digest(path, full_path):
             self.send_response(200)
             self.send_header("Content-Type", "text/yaml; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            if SUB_NAME:
+                self.send_header("Content-Disposition", self._content_disposition(SUB_NAME))
+            self.end_headers()
+        elif SUB_TOKEN and hmac.compare_digest(path, nodes_path):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/yaml; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            if SUB_NAME:
+                self.send_header("Content-Disposition", self._content_disposition(f"{SUB_NAME}-nodes"))
             self.end_headers()
         else:
             self.send_response(404)
@@ -891,6 +906,7 @@ SUB_PORT=${SUB_PORT}
 SUB_TOKEN=${SUB_TOKEN}
 SUB_HOST=${SUB_HOST}
 SUB_SCHEME=${SUB_SCHEME}
+SUB_NAME="知识就是力量📚"
 FULL_CONFIG_FILE=${FULL_CONFIG_FILE}
 NODES_CONFIG_FILE=${NODES_CONFIG_FILE}
 TLS_CERT=${TLS_CERT}
