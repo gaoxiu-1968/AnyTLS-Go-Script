@@ -248,8 +248,8 @@ do_install() {
     echo "开始安装/重新配置 AnyTLS-Go 服务 (目标版本: ${ANYTLS_VERSION})..."
     echo "=================================================="
 
-    read -r -p "请输入 AnyTLS 服务端监听端口 (默认 8443): " ANYTLS_PORT
-    ANYTLS_PORT=${ANYTLS_PORT:-8443}
+    read -r -p "请输入 AnyTLS 服务端监听端口 (默认 443): " ANYTLS_PORT
+    ANYTLS_PORT=${ANYTLS_PORT:-443}
     if ! [[ "$ANYTLS_PORT" =~ ^[0-9]+$ ]] || [ "$ANYTLS_PORT" -lt 1 ] || [ "$ANYTLS_PORT" -gt 65535 ]; then
         echo "错误：端口号 \"$ANYTLS_PORT\" 无效。"
         exit 1
@@ -425,9 +425,6 @@ display_connection_info() {
     echo "    client-fingerprint: chrome"
     echo "    udp: true"
     echo "    skip-cert-verify: true"
-    echo "    idle-session-check-interval: 30"
-    echo "    idle-session-timeout: 30"
-    echo "    min-idle-session: 2 # 预建空闲会话，新连接免握手，降低首包延迟"
     echo "-----------------------------------------------"
 }
 

@@ -353,7 +353,6 @@ sync_subscription() {
       fi
       escaped_pwd=$(yaml_escape "${anytls_password}")
       anytls_node="AnyTLS-${anytls_port}"
-      # 保持 2 个预建空闲会话，新连接无需重新 TCP+TLS 握手，跨境链路可省 2~3 个 RTT
       proxy_blocks+="  - name: \"${anytls_node}\"
     type: anytls
     server: ${server_ip}
@@ -362,9 +361,6 @@ sync_subscription() {
     client-fingerprint: chrome
     udp: true
     skip-cert-verify: true
-    idle-session-check-interval: 30
-    idle-session-timeout: 30
-    min-idle-session: 2
 "
     fi
   fi
@@ -399,11 +395,10 @@ sync_subscription() {
     server: ${hy2_domain}
     port: ${hy2_start}
     ports: ${hy2_range}
-    hop-interval: 30
+    hop-interval: \"20-60\"
     password: \"${escaped_hy2_pwd}\"
     sni: ${hy2_domain}
     skip-cert-verify: false
-    fast-open: true
 "
       if [ -n "${HY2_UP}" ] && [ -n "${HY2_DOWN}" ] && \
          [[ ! "${HY2_UP}" =~ ^[Bb][Bb][Rr]$ ]] && [[ ! "${HY2_DOWN}" =~ ^[Bb][Bb][Rr]$ ]]; then
@@ -458,19 +453,53 @@ sync_subscription() {
 # 由 sub_manager.sh 自动生成，请勿手动修改 proxies 段落
 
 mixed-port: 7897
-allow-lan: true
+allow-lan: false
 mode: rule
-log-level: info
-external-controller: :9090
+log-level: error
+ipv6: false
 tcp-concurrent: true
 
+profile:
+  store-selected: true
+  store-fake-ip: false
+
 geodata-mode: true
-geo-auto-update: true
-geo-update-interval: 24
+geo-auto-update: false
 geox-url:
   geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
   geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
-  mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"
+
+dns:
+  enable: true
+  ipv6: false
+  cache-algorithm: arc
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - "*.lan"
+    - "*.local"
+    - "+.uama.cc"
+    - "+.lcfw.co"
+    - "localhost.ptlogin2.qq.com"
+    - "+.msftconnecttest.com"
+    - "+.msftncsi.com"
+    - "+.stun.*.*"
+    - "+.stun.*.*.*"
+    - "time.*.com"
+    - "ntp.*.com"
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  nameserver-policy:
+    "+.uama.cc": system
+    "+.lcfw.co": system
+  nameserver:
+    - system
+    - 223.5.5.5
+    - 119.29.29.29
+  proxy-server-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
 
 EOF
 
@@ -546,29 +575,35 @@ EOF
       grep -E '^[[:space:]]*-[[:space:]]+' "${CUSTOM_RULES_FILE}" | sed -E 's/^[[:space:]]*/  /'
     fi
     cat << 'EOF'
-  # 局域网与私有地址直连
+  # 1. 内网与连通性检测直连
+  - DOMAIN-SUFFIX,uama.cc,DIRECT
+  - DOMAIN-SUFFIX,lcfw.co,DIRECT
   - GEOSITE,private,DIRECT
   - GEOIP,private,DIRECT,no-resolve
+  - GEOSITE,connectivity-check,DIRECT
 
-  # 广告拦截 (可在策略组中一键临时切换直连)
+  # 2. 广告与 HTTPDNS 拦截
+  - GEOSITE,category-httpdns-cn,🛑 广告拦截
   - GEOSITE,category-ads-all,🛑 广告拦截
 
-  # AI 服务走专用策略组 (需位于 geolocation-!cn 之前)
-  - GEOSITE,openai,🤖 AI 服务
-  - GEOSITE,anthropic,🤖 AI 服务
-  - GEOSITE,google-gemini,🤖 AI 服务
+  # 3. BT 与游戏平台大文件下载直连
+  - GEOSITE,category-public-tracker,DIRECT
+  - GEOSITE,category-game-platforms-download,DIRECT
 
-  # Telegram 及海外流量走代理
+  # 4. 海外细分服务（必须在 cn / geolocation-!cn 之前）
+  - GEOSITE,category-ai-!cn,🤖 AI 服务
   - GEOSITE,telegram,🚀 节点选择
-  - GEOIP,telegram,🚀 节点选择,no-resolve
+
+  # 5. 核心大包分流（先 cn 后 !cn）
+  - GEOSITE,cn,DIRECT
   - GEOSITE,geolocation-!cn,🚀 节点选择
 
-  # 国内与内网解析流量直连 (不加 no-resolve，确保未收录国内/内网域名直连)
-  - GEOSITE,cn,DIRECT
-  - GEOIP,private,DIRECT
-  - GEOIP,CN,DIRECT
+  # 6. 纯 IP 流量兜底（全部带 no-resolve，避免本地 DNS 泄露与污染误判）
+  - GEOIP,telegram,🚀 节点选择,no-resolve
+  - GEOIP,google,🚀 节点选择,no-resolve
+  - GEOIP,CN,DIRECT,no-resolve
 
-  # 兜底规则
+  # 7. 漏网之鱼（默认选 🚀 节点选择 防泄露）
   - MATCH,🐟 漏网之鱼
 EOF
   } > "${FULL_CONFIG_FILE}"
@@ -750,7 +785,7 @@ do_install() {
   echo "开始安装/配置 Mihomo 订阅托管服务 (Python + Systemd)..."
   echo "=================================================="
 
-  # 1. 监听端口 (默认 8843，避免与 AnyTLS 默认端口 8443 冲突)
+  # 1. 监听端口 (默认 8843)
   local SUB_PORT
   while true; do
     read -r -p "请输入订阅服务监听端口 (默认 8843): " SUB_PORT

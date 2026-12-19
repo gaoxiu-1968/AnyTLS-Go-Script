@@ -8,12 +8,11 @@
   * 自动读取 `/etc/systemd/system/anytls-server.service`（AnyTLS 节点）与 `/etc/hysteria/config.yaml`（Hysteria2 节点）。
   * 在 `anytls_manager.sh` / `hysteria2_manager.sh` 执行 `install` 或 `uninstall` 后，会自动触发 `proxy-sub sync` 刷新订阅，mihomo 直接更新订阅即可生效。
 * **完整分流规则与自定义模板**：
-  * 默认内置完整 `mihomo.yaml`（`mixed-port: 7897`、`allow-lan: true`、`external-controller: :9090`，含 `dns`、`proxy-groups` 与 `GEOSITE/GEOIP` 分流规则）。
+  * 默认内置完整 `mihomo.yaml`（`mixed-port: 7897`、`allow-lan: false`、`log-level: error`，含 `dns`、`proxy-groups` 与 `GEOSITE/GEOIP` 分流规则）。
   * **支持自定义规则模板**：将你自己的 `client.yaml` 放到 `/etc/proxy-sub/template.yaml` 后运行 `sudo ./sub_manager.sh sync`，脚本会**只自动替换 `proxies:` 和 `🚀 节点选择` / `♻️ 自动选择` 中的节点**（同时存在两个代理时自动注入 `⚡ 故障转移` 组），完整保留你的其它策略组与全部自定义 `rules`。
   * 同时提供纯节点池地址 `nodes.yaml`（供 `proxy-providers` 按需使用）。
 * **低延迟与高可用优化**：
   * Hysteria2 默认启用 Brutal 拥塞控制（`up: 20 Mbps` / `down: 35 Mbps`，略低于 5 MB/s 限速避免队列拥塞；可在 `/etc/proxy-sub/sub.env` 修改 `HY2_UP`/`HY2_DOWN`，填 `bbr` 则切换 BBR）。
-  * AnyTLS 节点启用 `min-idle-session: 2` 预建空闲会话，新连接免重新握手，显著降低首包延迟。
   * 自动生成 `⚡ 故障转移`（`fallback`）策略组：优先使用 Hysteria2（QUIC 抗丢包），UDP 被限速或阻断时自动无缝切换到 AnyTLS；自动启用 `tcp-concurrent: true`。
 * **安全加固（对比 `python3 -m http.server`）**：
   * **禁用目录列表**：除精确匹配的 `/sub/<32位随机Token>/mihomo.yaml` 和 `nodes.yaml` 外，所有路径均返回 `404`。
@@ -38,7 +37,7 @@ chmod +x sub_manager.sh
 sudo ./sub_manager.sh install
 ```
 
-按提示确认监听端口（默认 `8843`，避免与 AnyTLS 默认端口 `8443` 冲突）、访问域名/IP、随机 Token 以及是否启用 HTTPS。完成后会输出类似如下的订阅链接，直接填入 mihomo 即可：
+按提示确认监听端口（默认 `8843`）、访问域名/IP、随机 Token 以及是否启用 HTTPS。完成后会输出类似如下的订阅链接，直接填入 mihomo 即可：
 
 ```text
 https://your.domain.com:8843/sub/<32位随机Token>/mihomo.yaml

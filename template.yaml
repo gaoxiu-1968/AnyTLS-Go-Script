@@ -1,8 +1,7 @@
 mixed-port: 7897 # HTTP(S) 和 SOCKS 代理混合端口
-allow-lan: true # 允许局域网连接
+allow-lan: false # 仅允许本机连接
 mode: rule # 运行模式
-log-level: info # 日志等级 silent/error/warning/info/debug
-external-controller: :9090
+log-level: error # 日志等级 silent/error/warning/info/debug
 proxies: [] # 节点由 sub_manager.sh sync 自动填充
 proxy-groups:
   - name: 🚀 节点选择
