@@ -515,7 +515,7 @@ EOF
     if [ -n "${failover_group}" ]; then
       echo "  - name: \"${failover_group_name}\""
       echo "    type: fallback"
-      echo "    url: https://www.gstatic.com/generate_204"
+      echo "    url: http://www.gstatic.com/generate_204"
       echo "    interval: 120"
       echo "    timeout: 3000"
       echo "    proxies:"
@@ -537,7 +537,7 @@ EOF
     echo ""
     echo "  - name: \"♻️ 自动选择\""
     echo "    type: url-test"
-    echo "    url: https://www.gstatic.com/generate_204"
+    echo "    url: http://www.gstatic.com/generate_204"
     echo "    interval: 180"
     echo "    tolerance: 30"
     echo "    lazy: true"
