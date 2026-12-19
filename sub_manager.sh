@@ -596,6 +596,7 @@ EOF
 
   # 5. 核心大包分流（先 cn 后 !cn）
   - GEOSITE,cn,DIRECT
+  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
   - GEOSITE,geolocation-!cn,🚀 节点选择
 
   # 6. 纯 IP 流量兜底（全部带 no-resolve，避免本地 DNS 泄露与污染误判）
